@@ -1,4 +1,4 @@
-// OpenAPI description for the auth and admin APIs, served by Swagger UI at /docs.
+// OpenAPI description for the auth, admin and customer APIs, served by Swagger UI at /docs.
 // The response shapes below match the controllers, services and repositories in src/.
 export const openapi = {
 	openapi: "3.0.3",
@@ -21,8 +21,17 @@ export const openapi = {
 			"- Refunds, wallet adjustments and permanent bans need a stepped-up token from `POST /api/auth/admin/step-up`. The step-up is valid for 5 minutes.",
 			"",
 			"### Idempotency",
-			"- Application decisions, moderation actions, refunds, reassignments and wallet adjustments require an `Idempotency-Key` header.",
+			"- Application decisions, moderation actions, refunds, reassignments and wallet adjustments require an `Idempotency-Key` header. Customer checkout, order cancellation and support ticket creation need one too.",
 			"- Repeating the same key with the same body replays the first 2xx response for 24 hours. Reusing a key with a different body returns 409.",
+			"- Keep one key for one checkout attempt. Checkout turns the key into a stable Fapshi `externalId`, stores it before calling Fapshi, and reuses the same transaction on every retry.",
+			"",
+			"### Online payments",
+			"- Checkout is online-only and uses Fapshi, a Cameroonian mobile money gateway.",
+			"- With `PAYMENT_MODE=fapshi`, `POST /api/checkout` returns a hosted `paymentLink`. Redirect the customer there to pay.",
+			"- With `PAYMENT_MODE=mock`, the payment is marked successful immediately and `paymentLink` is null. Mock mode is for local testing only; production defaults to Fapshi.",
+			"- Fapshi has no idempotency keys and does not enforce `externalId` uniqueness. Resto prevents duplicates itself: it saves the `externalId` first, reuses the stored transaction on retries, and looks the transaction up by `userId` + `externalId` when Fapshi's response is lost.",
+			"- A 502 during checkout can be retried with the same `Idempotency-Key`. Resto checks Fapshi before creating another transaction. Starting a new checkout with a new key while an order is unpaid returns 409.",
+			"- Fapshi calls `POST /api/webhooks/fapshi/payment` when a payment succeeds, fails or expires. If a webhook is missed, `POST /api/payments/{id}/verify` re-checks the transaction.",
 			"",
 			"### Conventions",
 			"- Money is an integer number of FCFA.",
@@ -34,6 +43,13 @@ export const openapi = {
 	tags: [
 		{ name: "Auth", description: "Registration, login, sessions and admin MFA" },
 		{ name: "Admin", description: "Administration endpoints; every route needs an admin access token" },
+		{ name: "Catalogue", description: "Public restaurant discovery, menus, reviews and policies" },
+		{ name: "Customer", description: "Signed-in customer profile, addresses, favourites and notifications" },
+		{ name: "Cart", description: "The single-restaurant shopping cart" },
+		{ name: "Orders", description: "Checkout, order tracking, history, cancellation and reviews" },
+		{ name: "Payments", description: "Online payment history, receipts and verification" },
+		{ name: "Support", description: "Support tickets and contact details" },
+		{ name: "Webhooks", description: "Payment provider callbacks; authenticated by a shared secret, not a bearer token" },
 	],
 	// Every operation is protected unless it overrides this with security: [].
 	security: [{ bearerAuth: [] }],
@@ -709,6 +725,13 @@ export const openapi = {
 					status: { type: "string", enum: ["PENDING", "APPROVED", "SUSPENDED"] },
 					isOpen: { type: "boolean" },
 					commissionPercent: { type: "integer", example: 10 },
+					description: { type: "string", nullable: true },
+					imageUrl: { type: "string", nullable: true },
+					offersDelivery: { type: "boolean" },
+					offersPickup: { type: "boolean" },
+					minOrderFcfa: { type: "integer", example: 1000 },
+					deliveryFeeFcfa: { type: "integer", nullable: true, example: 1000 },
+					deliveryRadiusKm: { type: "number", nullable: true, example: 8 },
 					createdAt: { type: "string", format: "date-time" },
 					updatedAt: { type: "string", format: "date-time" },
 				},
@@ -756,6 +779,9 @@ export const openapi = {
 					id: { type: "string", format: "uuid" },
 					restaurantId: { type: "string", format: "uuid" },
 					name: { type: "string" },
+					description: { type: "string", nullable: true },
+					imageUrl: { type: "string", nullable: true },
+					category: { type: "string", nullable: true },
 					priceFcfa: { type: "integer" },
 					isAvailable: { type: "boolean" },
 					moderationStatus: { type: "string", enum: ["VISIBLE", "FLAGGED", "HIDDEN"] },
@@ -813,6 +839,7 @@ export const openapi = {
 					status: {
 						type: "string",
 						enum: [
+							"PENDING_PAYMENT",
 							"PLACED",
 							"ACCEPTED",
 							"PREPARING",
@@ -824,8 +851,17 @@ export const openapi = {
 							"REJECTED",
 						],
 					},
+					fulfilmentMethod: { type: "string", enum: ["DELIVERY", "PICKUP"] },
+					subtotalFcfa: { type: "integer" },
+					deliveryFeeFcfa: { type: "integer" },
+					serviceFeeFcfa: { type: "integer" },
+					taxFcfa: { type: "integer" },
+					discountFcfa: { type: "integer" },
 					totalFcfa: { type: "integer" },
 					paymentMethod: { type: "string", enum: ["ONLINE", "COD"] },
+					customerNote: { type: "string", nullable: true },
+					addressSnapshot: { type: "string", nullable: true },
+					cancellationReason: { type: "string", nullable: true },
 					version: { type: "integer" },
 					placedAt: { type: "string", format: "date-time" },
 					completedAt: { type: "string", format: "date-time", nullable: true },
@@ -839,7 +875,7 @@ export const openapi = {
 					id: { type: "string", format: "uuid" },
 					orderId: { type: "string", format: "uuid" },
 					version: { type: "integer" },
-					status: { type: "string", enum: ["PLACED", "ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "COMPLETED", "DELIVERY_FAILED", "CANCELLED", "REJECTED"] },
+					status: { type: "string", enum: ["PENDING_PAYMENT", "PLACED", "ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "COMPLETED", "DELIVERY_FAILED", "CANCELLED", "REJECTED"] },
 					note: { type: "string", nullable: true },
 					createdById: { type: "string", format: "uuid", nullable: true },
 					createdAt: { type: "string", format: "date-time" },
@@ -888,10 +924,22 @@ export const openapi = {
 				properties: {
 					id: { type: "string", format: "uuid" },
 					orderId: { type: "string", format: "uuid" },
-					state: { type: "string", enum: ["PENDING", "SUCCEEDED", "FAILED", "UNKNOWN", "REFUNDED"] },
+					state: { type: "string", enum: ["PENDING", "SUCCEEDED", "FAILED", "EXPIRED", "UNKNOWN", "REFUNDED"] },
 					amountFcfa: { type: "integer" },
 					provider: { type: "string", nullable: true },
-					providerRef: { type: "string", nullable: true },
+					providerRef: {
+						type: "string",
+						nullable: true,
+						description: "Fapshi transaction id. Use it with GET /payment-status/{transId}.",
+					},
+					externalId: {
+						type: "string",
+						nullable: true,
+						description: "Stable id Resto sends to Fapshi for reconciliation. It is not a secret.",
+					},
+					paymentLink: { type: "string", nullable: true },
+					expiresAt: { type: "string", format: "date-time", nullable: true },
+					failureReason: { type: "string", nullable: true },
 					createdAt: { type: "string", format: "date-time" },
 					updatedAt: { type: "string", format: "date-time" },
 				},
@@ -918,7 +966,7 @@ export const openapi = {
 								properties: {
 									reference: { type: "string" },
 									totalFcfa: { type: "integer" },
-									status: { type: "string", enum: ["PLACED", "ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "COMPLETED", "DELIVERY_FAILED", "CANCELLED", "REJECTED"] },
+									status: { type: "string", enum: ["PENDING_PAYMENT", "PLACED", "ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "COMPLETED", "DELIVERY_FAILED", "CANCELLED", "REJECTED"] },
 								},
 							},
 						},
@@ -1238,6 +1286,917 @@ export const openapi = {
 				properties: {
 					message: { type: "string" },
 					wallet: { $ref: "#/components/schemas/Wallet" },
+				},
+			},
+
+			// ---------- customer catalogue ----------
+
+			MenuItemOption: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					groupId: { type: "string", format: "uuid" },
+					name: { type: "string", example: "Large" },
+					priceDeltaFcfa: { type: "integer", example: 500 },
+					isAvailable: { type: "boolean" },
+					createdAt: { type: "string", format: "date-time" },
+				},
+			},
+			MenuItemOptionGroup: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					menuItemId: { type: "string", format: "uuid" },
+					name: { type: "string", example: "Portion" },
+					required: { type: "boolean" },
+					minSelect: { type: "integer", example: 1 },
+					maxSelect: { type: "integer", example: 1 },
+					options: { type: "array", items: { $ref: "#/components/schemas/MenuItemOption" } },
+				},
+			},
+			CustomerMenuItem: {
+				type: "object",
+				description: "A visible menu item as shown to customers.",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					restaurantId: { type: "string", format: "uuid" },
+					name: { type: "string" },
+					description: { type: "string", nullable: true },
+					imageUrl: { type: "string", nullable: true },
+					category: { type: "string", nullable: true },
+					priceFcfa: { type: "integer", example: 2500 },
+					isAvailable: { type: "boolean" },
+					moderationStatus: { type: "string", enum: ["VISIBLE", "FLAGGED", "HIDDEN"] },
+					optionGroups: {
+						type: "array",
+						items: { $ref: "#/components/schemas/MenuItemOptionGroup" },
+					},
+				},
+			},
+			CustomerRestaurant: {
+				type: "object",
+				description: "Approved restaurant shown in discovery and detail screens.",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					name: { type: "string" },
+					category: { type: "string" },
+					description: { type: "string", nullable: true },
+					imageUrl: { type: "string", nullable: true },
+					address: { type: "string" },
+					isOpen: { type: "boolean" },
+					offersDelivery: { type: "boolean" },
+					offersPickup: { type: "boolean" },
+					minOrderFcfa: { type: "integer" },
+					deliveryFeeFcfa: { type: "integer", nullable: true },
+					deliveryRadiusKm: { type: "number", nullable: true },
+					rating: { type: "number", nullable: true, example: 4.5 },
+					_count: {
+						type: "object",
+						properties: {
+							menuItems: { type: "integer" },
+							reviews: { type: "integer" },
+						},
+					},
+				},
+			},
+			CustomerRestaurantDetail: {
+				allOf: [
+					{ $ref: "#/components/schemas/CustomerRestaurant" },
+					{
+						type: "object",
+						properties: {
+							menuItems: {
+								type: "array",
+								items: { $ref: "#/components/schemas/CustomerMenuItem" },
+							},
+						},
+					},
+				],
+			},
+			CartRestaurant: {
+				type: "object",
+				description: "Restaurant summary embedded in a cart.",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					name: { type: "string" },
+					status: { type: "string", enum: ["PENDING", "APPROVED", "SUSPENDED"] },
+					isOpen: { type: "boolean" },
+					address: { type: "string" },
+					offersDelivery: { type: "boolean" },
+					offersPickup: { type: "boolean" },
+					minOrderFcfa: { type: "integer" },
+					deliveryFeeFcfa: { type: "integer", nullable: true },
+					isAcceptingOrders: { type: "boolean" },
+				},
+			},
+			MenuItemRestaurant: {
+				type: "object",
+				description: "Restaurant summary embedded in a menu item detail.",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					name: { type: "string" },
+					status: { type: "string", enum: ["PENDING", "APPROVED", "SUSPENDED"] },
+					isOpen: { type: "boolean" },
+					address: { type: "string" },
+					offersDelivery: { type: "boolean" },
+					offersPickup: { type: "boolean" },
+					minOrderFcfa: { type: "integer" },
+					deliveryFeeFcfa: { type: "integer", nullable: true },
+				},
+			},
+			RestaurantListResponse: {
+				type: "object",
+				required: ["restaurants", "total", "page", "limit", "totalPages"],
+				properties: {
+					restaurants: {
+						type: "array",
+						items: { $ref: "#/components/schemas/CustomerRestaurant" },
+					},
+					total: { type: "integer" },
+					page: { type: "integer" },
+					limit: { type: "integer" },
+					totalPages: { type: "integer" },
+				},
+			},
+			CustomerRestaurantDetailResponse: {
+				type: "object",
+				required: ["restaurant"],
+				properties: {
+					restaurant: { $ref: "#/components/schemas/CustomerRestaurantDetail" },
+				},
+			},
+			MenuResponse: {
+				type: "object",
+				required: ["menu"],
+				properties: {
+					menu: { $ref: "#/components/schemas/CustomerRestaurantDetail" },
+				},
+			},
+			MenuItemDetailResponse: {
+				type: "object",
+				required: ["menuItem"],
+				properties: {
+					menuItem: {
+						allOf: [
+							{ $ref: "#/components/schemas/CustomerMenuItem" },
+							{
+								type: "object",
+								properties: {
+									restaurant: { $ref: "#/components/schemas/MenuItemRestaurant" },
+								},
+							},
+						],
+					},
+				},
+			},
+			Review: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					orderId: { type: "string", format: "uuid" },
+					customerId: { type: "string", format: "uuid" },
+					restaurantId: { type: "string", format: "uuid" },
+					rating: { type: "integer", minimum: 1, maximum: 5 },
+					comment: { type: "string", nullable: true },
+					createdAt: { type: "string", format: "date-time" },
+					customer: {
+						type: "object",
+						properties: { fullName: { type: "string" } },
+					},
+					order: {
+						type: "object",
+						properties: { reference: { type: "string" } },
+					},
+				},
+			},
+			ReviewBody: {
+				type: "object",
+				required: ["rating"],
+				properties: {
+					rating: { type: "integer", minimum: 1, maximum: 5, example: 5 },
+					comment: { type: "string", maxLength: 1000 },
+				},
+			},
+			ReviewResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					review: { $ref: "#/components/schemas/Review" },
+				},
+			},
+			RestaurantReviewsResponse: {
+				type: "object",
+				required: ["reviews", "total", "averageRating", "ratingCount", "page", "limit", "totalPages"],
+				properties: {
+					reviews: { type: "array", items: { $ref: "#/components/schemas/Review" } },
+					total: { type: "integer" },
+					averageRating: { type: "number", nullable: true, example: 4.5 },
+					ratingCount: { type: "integer" },
+					page: { type: "integer" },
+					limit: { type: "integer" },
+					totalPages: { type: "integer" },
+				},
+			},
+
+			// ---------- customer profile and addresses ----------
+
+			Address: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					userId: { type: "string", format: "uuid" },
+					label: { type: "string", nullable: true, example: "Home" },
+					recipientName: { type: "string", example: "Alice Mbarga" },
+					phone: { type: "string", example: "+237677000001" },
+					street: { type: "string", example: "Molyko, near the university gate" },
+					city: { type: "string", example: "Buea" },
+					landmarkNote: { type: "string", example: "Opposite the blue pharmacy." },
+					isDefault: { type: "boolean" },
+					createdAt: { type: "string", format: "date-time" },
+					updatedAt: { type: "string", format: "date-time" },
+				},
+			},
+			AddressBody: {
+				type: "object",
+				required: ["recipientName", "phone", "street", "landmarkNote"],
+				properties: {
+					label: { type: "string", maxLength: 40, example: "Home" },
+					recipientName: { type: "string", minLength: 2, maxLength: 80, example: "Alice Mbarga" },
+					phone: { type: "string", example: "+237677000001", description: "Cameroon mobile number." },
+					street: { type: "string", minLength: 3, maxLength: 200 },
+					city: { type: "string", minLength: 2, maxLength: 80, default: "Buea" },
+					landmarkNote: { type: "string", minLength: 3, maxLength: 300 },
+					isDefault: { type: "boolean", default: false },
+				},
+			},
+			AddressUpdateBody: {
+				type: "object",
+				minProperties: 1,
+				properties: {
+					label: { type: "string", maxLength: 40 },
+					recipientName: { type: "string", minLength: 2, maxLength: 80 },
+					phone: { type: "string", example: "+237677000001" },
+					street: { type: "string", minLength: 3, maxLength: 200 },
+					city: { type: "string", minLength: 2, maxLength: 80 },
+					landmarkNote: { type: "string", minLength: 3, maxLength: 300 },
+					isDefault: { type: "boolean" },
+				},
+			},
+			AddressListResponse: {
+				type: "object",
+				required: ["addresses"],
+				properties: {
+					addresses: { type: "array", items: { $ref: "#/components/schemas/Address" } },
+				},
+			},
+			AddressResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					address: { $ref: "#/components/schemas/Address" },
+				},
+			},
+			ProfileUpdateBody: {
+				type: "object",
+				minProperties: 1,
+				properties: {
+					fullName: { type: "string", minLength: 2, maxLength: 80 },
+					locale: { type: "string", enum: ["en", "fr"] },
+				},
+			},
+			ProfileResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					user: { $ref: "#/components/schemas/User" },
+				},
+			},
+
+			// ---------- cart ----------
+
+			CartOption: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					name: { type: "string" },
+					priceDeltaFcfa: { type: "integer" },
+					group: { type: "string" },
+					isAvailable: { type: "boolean" },
+				},
+			},
+			CartItem: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					menuItemId: { type: "string", format: "uuid" },
+					name: { type: "string" },
+					description: { type: "string", nullable: true },
+					imageUrl: { type: "string", nullable: true },
+					category: { type: "string", nullable: true },
+					quantity: { type: "integer", minimum: 1, maximum: 99 },
+					unitPriceFcfa: { type: "integer", description: "Price stored when the item was added." },
+					currentUnitPriceFcfa: { type: "integer", description: "Price including current option deltas." },
+					lineTotalFcfa: { type: "integer" },
+					priceChanged: { type: "boolean" },
+					isAvailable: { type: "boolean" },
+					options: { type: "array", items: { $ref: "#/components/schemas/CartOption" } },
+				},
+			},
+			Cart: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid", nullable: true },
+					restaurant: {
+						$ref: "#/components/schemas/CartRestaurant",
+						nullable: true,
+					},
+					items: { type: "array", items: { $ref: "#/components/schemas/CartItem" } },
+					itemCount: { type: "integer" },
+					subtotalFcfa: { type: "integer" },
+					deliveryFeeFcfa: { type: "integer", nullable: true },
+					minOrderFcfa: { type: "integer" },
+					hasIssues: { type: "boolean", description: "True when an item or the restaurant is unavailable, or a price changed." },
+					version: { type: "integer" },
+					updatedAt: { type: "string", format: "date-time", nullable: true },
+				},
+			},
+			CartResponse: {
+				type: "object",
+				required: ["cart"],
+				properties: {
+					message: { type: "string" },
+					cart: { $ref: "#/components/schemas/Cart" },
+				},
+			},
+			CartAddBody: {
+				type: "object",
+				required: ["menuItemId"],
+				properties: {
+					menuItemId: { type: "string", format: "uuid" },
+					quantity: { type: "integer", minimum: 1, maximum: 99, default: 1 },
+					optionIds: { type: "array", maxItems: 20, items: { type: "string", format: "uuid" } },
+					confirmSwitch: {
+						type: "boolean",
+						default: false,
+						description: "Set to true only after the customer confirms clearing a cart from another restaurant.",
+					},
+				},
+			},
+			CartSwitchBody: {
+				type: "object",
+				required: ["menuItemId"],
+				properties: {
+					menuItemId: { type: "string", format: "uuid" },
+					quantity: { type: "integer", minimum: 1, maximum: 99, default: 1 },
+					optionIds: { type: "array", maxItems: 20, items: { type: "string", format: "uuid" } },
+				},
+			},
+			CartUpdateBody: {
+				type: "object",
+				minProperties: 1,
+				properties: {
+					quantity: { type: "integer", minimum: 1, maximum: 99 },
+					optionIds: { type: "array", maxItems: 20, items: { type: "string", format: "uuid" } },
+				},
+			},
+			RestaurantMismatchResponse: {
+				type: "object",
+				required: ["message", "code"],
+				properties: {
+					message: { type: "string" },
+					code: { type: "string", enum: ["RESTAURANT_MISMATCH"] },
+					details: {
+						type: "object",
+						properties: {
+							currentRestaurant: { $ref: "#/components/schemas/CartRestaurant" },
+							newRestaurant: {
+								type: "object",
+								properties: {
+									id: { type: "string", format: "uuid" },
+									name: { type: "string" },
+								},
+							},
+						},
+					},
+				},
+			},
+
+			// ---------- orders and payments ----------
+
+			OrderItem: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					orderId: { type: "string", format: "uuid" },
+					menuItemId: { type: "string", format: "uuid", nullable: true },
+					name: { type: "string" },
+					unitPriceFcfa: { type: "integer" },
+					quantity: { type: "integer" },
+					optionsSnapshot: {
+						type: "string",
+						nullable: true,
+						description: "JSON string of the option names and prices at checkout.",
+					},
+					lineTotalFcfa: { type: "integer" },
+					createdAt: { type: "string", format: "date-time" },
+				},
+			},
+			CustomerOrder: {
+				allOf: [
+					{ $ref: "#/components/schemas/Order" },
+					{
+						type: "object",
+						properties: {
+							restaurant: {
+								type: "object",
+								properties: {
+									id: { type: "string", format: "uuid" },
+									name: { type: "string" },
+									category: { type: "string" },
+									imageUrl: { type: "string", nullable: true },
+									address: { type: "string" },
+									phone: { type: "string" },
+									offersDelivery: { type: "boolean" },
+									offersPickup: { type: "boolean" },
+								},
+							},
+							items: { type: "array", items: { $ref: "#/components/schemas/OrderItem" } },
+							payment: { $ref: "#/components/schemas/Payment" },
+							review: {
+								type: "object",
+								nullable: true,
+								properties: {
+									id: { type: "string", format: "uuid" },
+									rating: { type: "integer" },
+									comment: { type: "string", nullable: true },
+									createdAt: { type: "string", format: "date-time" },
+								},
+							},
+						},
+					},
+				],
+			},
+			OrderDetail: {
+				allOf: [
+					{ $ref: "#/components/schemas/CustomerOrder" },
+					{
+						type: "object",
+						properties: {
+							events: { type: "array", items: { $ref: "#/components/schemas/OrderEvent" } },
+							refunds: { type: "array", items: { $ref: "#/components/schemas/Refund" } },
+						},
+					},
+				],
+			},
+			CheckoutBody: {
+				type: "object",
+				required: ["fulfilmentMethod"],
+				properties: {
+					fulfilmentMethod: { type: "string", enum: ["DELIVERY", "PICKUP"] },
+					addressId: {
+						type: "string",
+						format: "uuid",
+						description: "Required when fulfilmentMethod is DELIVERY.",
+					},
+					customerNote: { type: "string", maxLength: 500 },
+					paymentMethod: { type: "string", enum: ["ONLINE"], default: "ONLINE" },
+				},
+			},
+			CheckoutResponse: {
+				type: "object",
+				required: ["message", "order", "payment", "paymentLink", "reused"],
+				properties: {
+					message: { type: "string" },
+					order: { $ref: "#/components/schemas/CustomerOrder" },
+					payment: { $ref: "#/components/schemas/Payment" },
+					paymentLink: {
+						type: "string",
+						nullable: true,
+						description: "Hosted Fapshi checkout URL. Null in mock mode, where the payment is already successful.",
+					},
+					reused: {
+						type: "boolean",
+						description: "True when this is a retry that returned the existing order and payment instead of creating a new Fapshi transaction.",
+					},
+				},
+			},
+			OrderListResponse: {
+				type: "object",
+				required: ["orders", "total", "page", "limit", "totalPages"],
+				properties: {
+					orders: { type: "array", items: { $ref: "#/components/schemas/CustomerOrder" } },
+					total: { type: "integer" },
+					page: { type: "integer" },
+					limit: { type: "integer" },
+					totalPages: { type: "integer" },
+				},
+			},
+			OrderDetailResponse: {
+				type: "object",
+				required: ["order"],
+				properties: {
+					order: { $ref: "#/components/schemas/OrderDetail" },
+				},
+			},
+			CancelOrderBody: {
+				type: "object",
+				properties: {
+					reason: { type: "string", minLength: 3, maxLength: 300 },
+				},
+			},
+			CancelOrderResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					order: { $ref: "#/components/schemas/CustomerOrder" },
+					refundPending: {
+						type: "boolean",
+						description: "True when an online payment succeeded and must be reviewed for a refund.",
+					},
+				},
+			},
+			CheckoutConflictResponse: {
+				type: "object",
+				required: ["message", "code"],
+				properties: {
+					message: { type: "string" },
+					code: {
+						type: "string",
+						enum: [
+							"ITEM_UNAVAILABLE",
+							"PRICE_CHANGED",
+							"CART_CHANGED",
+							"CHECKOUT_IN_PROGRESS",
+							"CHECKOUT_FAILED",
+						],
+					},
+					details: {
+						type: "object",
+						properties: {
+							items: {
+								type: "array",
+								items: {
+									type: "object",
+									properties: {
+										name: { type: "string" },
+										oldPriceFcfa: { type: "integer" },
+										newPriceFcfa: { type: "integer" },
+									},
+								},
+							},
+							orderId: { type: "string", format: "uuid" },
+							paymentId: { type: "string", format: "uuid" },
+						},
+					},
+				},
+			},
+			PaymentListResponse: {
+				type: "object",
+				required: ["payments", "total", "page", "limit", "totalPages"],
+				properties: {
+					payments: {
+						type: "array",
+						items: {
+							allOf: [
+								{ $ref: "#/components/schemas/Payment" },
+								{
+									type: "object",
+									properties: {
+										order: {
+											type: "object",
+											properties: {
+												id: { type: "string", format: "uuid" },
+												reference: { type: "string" },
+												status: { type: "string" },
+												totalFcfa: { type: "integer" },
+												placedAt: { type: "string", format: "date-time" },
+												restaurant: {
+													type: "object",
+													properties: {
+														id: { type: "string", format: "uuid" },
+														name: { type: "string" },
+													},
+												},
+											},
+										},
+									},
+								},
+							],
+						},
+					},
+					total: { type: "integer" },
+					page: { type: "integer" },
+					limit: { type: "integer" },
+					totalPages: { type: "integer" },
+				},
+			},
+			ReceiptResponse: {
+				type: "object",
+				required: ["receipt"],
+				properties: {
+					receipt: {
+						type: "object",
+						properties: {
+							paymentId: { type: "string", format: "uuid" },
+							state: { type: "string" },
+							amountFcfa: { type: "integer" },
+							provider: { type: "string", nullable: true },
+							providerRef: { type: "string", nullable: true },
+							createdAt: { type: "string", format: "date-time" },
+							updatedAt: { type: "string", format: "date-time" },
+							order: {
+								type: "object",
+								properties: {
+									id: { type: "string", format: "uuid" },
+									reference: { type: "string" },
+									status: { type: "string" },
+									totalFcfa: { type: "integer" },
+									placedAt: { type: "string", format: "date-time" },
+									restaurant: {
+										type: "object",
+										properties: {
+											id: { type: "string", format: "uuid" },
+											name: { type: "string" },
+											address: { type: "string" },
+											phone: { type: "string" },
+										},
+									},
+									items: { type: "array", items: { $ref: "#/components/schemas/OrderItem" } },
+								},
+							},
+						},
+					},
+				},
+			},
+			PaymentVerifyResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					payment: { $ref: "#/components/schemas/Payment" },
+					order: { $ref: "#/components/schemas/Order" },
+				},
+			},
+
+			// ---------- favourites ----------
+
+			Favourite: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					customerId: { type: "string", format: "uuid" },
+					restaurantId: { type: "string", format: "uuid", nullable: true },
+					menuItemId: { type: "string", format: "uuid", nullable: true },
+					createdAt: { type: "string", format: "date-time" },
+					restaurant: {
+						type: "object",
+						nullable: true,
+						properties: {
+							id: { type: "string", format: "uuid" },
+							name: { type: "string" },
+							category: { type: "string" },
+							imageUrl: { type: "string", nullable: true },
+							address: { type: "string" },
+							status: { type: "string" },
+							isOpen: { type: "boolean" },
+						},
+					},
+					menuItem: {
+						type: "object",
+						nullable: true,
+						properties: {
+							id: { type: "string", format: "uuid" },
+							name: { type: "string" },
+							priceFcfa: { type: "integer" },
+							imageUrl: { type: "string", nullable: true },
+							isAvailable: { type: "boolean" },
+							moderationStatus: { type: "string" },
+							restaurant: {
+								type: "object",
+								properties: {
+									id: { type: "string", format: "uuid" },
+									name: { type: "string" },
+									status: { type: "string" },
+									isOpen: { type: "boolean" },
+								},
+							},
+						},
+					},
+				},
+			},
+			FavouriteBody: {
+				type: "object",
+				description: "Send exactly one of restaurantId or menuItemId.",
+				properties: {
+					restaurantId: { type: "string", format: "uuid" },
+					menuItemId: { type: "string", format: "uuid" },
+				},
+			},
+			FavouritesResponse: {
+				type: "object",
+				required: ["favourites"],
+				properties: {
+					favourites: { type: "array", items: { $ref: "#/components/schemas/Favourite" } },
+				},
+			},
+			FavouriteResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					favourite: { $ref: "#/components/schemas/Favourite" },
+				},
+			},
+
+			// ---------- notifications ----------
+
+			Notification: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					userId: { type: "string", format: "uuid" },
+					type: {
+						type: "string",
+						enum: ["ORDER", "ORDER_STATUS", "PAYMENT", "CANCELLATION", "REFUND", "ACCOUNT"],
+					},
+					title: { type: "string" },
+					body: { type: "string" },
+					orderId: { type: "string", format: "uuid", nullable: true },
+					readAt: { type: "string", format: "date-time", nullable: true },
+					createdAt: { type: "string", format: "date-time" },
+					order: {
+						type: "object",
+						nullable: true,
+						properties: {
+							id: { type: "string", format: "uuid" },
+							reference: { type: "string" },
+						},
+					},
+				},
+			},
+			NotificationListResponse: {
+				type: "object",
+				required: ["notifications", "total", "unreadCount", "page", "limit", "totalPages"],
+				properties: {
+					notifications: {
+						type: "array",
+						items: { $ref: "#/components/schemas/Notification" },
+					},
+					total: { type: "integer" },
+					unreadCount: { type: "integer" },
+					page: { type: "integer" },
+					limit: { type: "integer" },
+					totalPages: { type: "integer" },
+				},
+			},
+
+			// ---------- support and policies ----------
+
+			SupportTicket: {
+				type: "object",
+				properties: {
+					id: { type: "string", format: "uuid" },
+					customerId: { type: "string", format: "uuid" },
+					orderId: { type: "string", format: "uuid", nullable: true },
+					category: {
+						type: "string",
+						enum: ["ACCOUNT", "ORDER", "PAYMENT", "DELIVERY", "OTHER"],
+					},
+					subject: { type: "string" },
+					message: { type: "string" },
+					status: { type: "string", enum: ["OPEN", "IN_PROGRESS", "RESOLVED"] },
+					createdAt: { type: "string", format: "date-time" },
+					updatedAt: { type: "string", format: "date-time" },
+					order: {
+						type: "object",
+						nullable: true,
+						properties: {
+							id: { type: "string", format: "uuid" },
+							reference: { type: "string" },
+							status: { type: "string" },
+						},
+					},
+				},
+			},
+			SupportTicketBody: {
+				type: "object",
+				required: ["category", "subject", "message"],
+				properties: {
+					category: {
+						type: "string",
+						enum: ["ACCOUNT", "ORDER", "PAYMENT", "DELIVERY", "OTHER"],
+					},
+					subject: { type: "string", minLength: 3, maxLength: 120 },
+					message: { type: "string", minLength: 10, maxLength: 2000 },
+					orderId: { type: "string", format: "uuid" },
+				},
+			},
+			SupportTicketResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					ticket: { $ref: "#/components/schemas/SupportTicket" },
+				},
+			},
+			SupportTicketListResponse: {
+				type: "object",
+				required: ["tickets", "total", "page", "limit", "totalPages"],
+				properties: {
+					tickets: { type: "array", items: { $ref: "#/components/schemas/SupportTicket" } },
+					total: { type: "integer" },
+					page: { type: "integer" },
+					limit: { type: "integer" },
+					totalPages: { type: "integer" },
+				},
+			},
+			SupportTicketDetailResponse: {
+				type: "object",
+				required: ["ticket"],
+				properties: {
+					ticket: { $ref: "#/components/schemas/SupportTicket" },
+				},
+			},
+			SupportContactResponse: {
+				type: "object",
+				required: ["contact"],
+				properties: {
+					contact: {
+						type: "object",
+						properties: {
+							phone: { type: "string", nullable: true, example: "+237677000000" },
+							email: { type: "string", nullable: true, example: "support@resto.cm" },
+							hours: { type: "string", nullable: true, example: "Every day, 08:00 - 21:00" },
+						},
+					},
+				},
+			},
+			PolicySummary: {
+				type: "object",
+				properties: {
+					slug: { type: "string", example: "refunds" },
+					title: { type: "string", example: "Refund Policy" },
+					updatedAt: { type: "string", example: "2026-12-03" },
+				},
+			},
+			Policy: {
+				allOf: [
+					{ $ref: "#/components/schemas/PolicySummary" },
+					{
+						type: "object",
+						properties: {
+							sections: {
+								type: "array",
+								items: {
+									type: "object",
+									properties: {
+										heading: { type: "string" },
+										body: { type: "string" },
+									},
+								},
+							},
+						},
+					},
+				],
+			},
+			PoliciesResponse: {
+				type: "object",
+				required: ["policies"],
+				properties: {
+					policies: {
+						type: "array",
+						items: { $ref: "#/components/schemas/PolicySummary" },
+					},
+				},
+			},
+			PolicyResponse: {
+				type: "object",
+				required: ["policy"],
+				properties: {
+					policy: { $ref: "#/components/schemas/Policy" },
+				},
+			},
+
+			// ---------- webhooks ----------
+
+			FapshiWebhookBody: {
+				type: "object",
+				description: "The same transaction object returned by GET /payment-status/:transId.",
+				required: ["transId", "status"],
+				properties: {
+					transId: { type: "string" },
+					status: {
+						type: "string",
+						enum: ["CREATED", "PENDING", "SUCCESSFUL", "FAILED", "EXPIRED"],
+					},
+					amount: { type: "integer" },
+					externalId: { type: "string", nullable: true },
+					userId: { type: "string", nullable: true },
+					dateInitiated: { type: "string", format: "date-time" },
+				},
+			},
+			WebhookResponse: {
+				type: "object",
+				properties: {
+					message: { type: "string" },
+					ignored: { type: "boolean" },
 				},
 			},
 		},
@@ -2731,6 +3690,1115 @@ export const openapi = {
 					},
 					"403": { $ref: "#/components/responses/Forbidden" },
 					"429": { $ref: "#/components/responses/TooManyRequests" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+
+		// ---------- public catalogue, reviews and policies ----------
+
+		"/api/restaurants": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "listRestaurants",
+				summary: "Discover restaurants",
+				description: "Public. Returns approved restaurants, newest open first. Search matches the name, category, description and address.",
+				security: [],
+				parameters: [
+					{ $ref: "#/components/parameters/Page" },
+					{ $ref: "#/components/parameters/Limit" },
+					{
+						name: "q",
+						in: "query",
+						schema: { type: "string", maxLength: 100 },
+						description: "Search text.",
+					},
+					{
+						name: "category",
+						in: "query",
+						schema: { type: "string", maxLength: 80 },
+						description: "Restaurant category, case-insensitive.",
+					},
+					{
+						name: "availability",
+						in: "query",
+						schema: { type: "string", enum: ["open", "closed"] },
+						description: "Filter by whether the restaurant is currently open.",
+					},
+				],
+				responses: {
+					"200": {
+						description: "A page of restaurants",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/RestaurantListResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/restaurants/{id}": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "getRestaurant",
+				summary: "Get one restaurant with its menu",
+				description: "Public. Only approved restaurants are returned. Only visible menu items are included.",
+				security: [],
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Restaurant details, menu and average rating",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CustomerRestaurantDetailResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/restaurants/{id}/menu": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "getRestaurantMenu",
+				summary: "Get a restaurant menu",
+				description: "Public. Returns the restaurant and its visible menu, filtered by an optional search term and category.",
+				security: [],
+				parameters: [
+					{ $ref: "#/components/parameters/Id" },
+					{
+						name: "q",
+						in: "query",
+						schema: { type: "string", maxLength: 100 },
+						description: "Matches the item name or description.",
+					},
+					{
+						name: "category",
+						in: "query",
+						schema: { type: "string", maxLength: 80 },
+						description: "Menu category, case-insensitive.",
+					},
+				],
+				responses: {
+					"200": {
+						description: "Restaurant and filtered menu",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/MenuResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/restaurants/{id}/reviews": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "listRestaurantReviews",
+				summary: "List restaurant reviews",
+				description: "Public. Returns reviews newest first plus the average rating and count.",
+				security: [],
+				parameters: [
+					{ $ref: "#/components/parameters/Id" },
+					{ $ref: "#/components/parameters/Page" },
+					{ $ref: "#/components/parameters/Limit" },
+				],
+				responses: {
+					"200": {
+						description: "A page of reviews and the rating summary",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/RestaurantReviewsResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/menu-items/{id}": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "getMenuItem",
+				summary: "Get one menu item",
+				description: "Public. Returns a visible menu item, its option groups and its restaurant.",
+				security: [],
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Menu item with options",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/MenuItemDetailResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/policies": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "listPolicies",
+				summary: "List policy pages",
+				description: "Public. Lists the static policy pages customers can open.",
+				security: [],
+				responses: {
+					"200": {
+						description: "Policy summaries",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/PoliciesResponse" },
+							},
+						},
+					},
+				},
+			},
+		},
+		"/api/policies/{slug}": {
+			get: {
+				tags: ["Catalogue"],
+				operationId: "getPolicy",
+				summary: "Get one policy page",
+				description: "Public. Slugs are lowercase letters, digits and hyphens, for example `terms`, `privacy`, `refunds` and `delivery`.",
+				security: [],
+				parameters: [
+					{
+						name: "slug",
+						in: "path",
+						required: true,
+						schema: { type: "string", pattern: "^[a-z0-9-]+$" },
+					},
+				],
+				responses: {
+					"200": {
+						description: "The policy page",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/PolicyResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"404": { $ref: "#/components/responses/NotFound" },
+				},
+			},
+		},
+
+		// ---------- profile and addresses ----------
+
+		"/api/me": {
+			get: {
+				tags: ["Customer"],
+				operationId: "getMyProfile",
+				summary: "Get my profile",
+				responses: {
+					"200": {
+						description: "The signed-in customer",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/MeResponse" },
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			patch: {
+				tags: ["Customer"],
+				operationId: "updateMyProfile",
+				summary: "Update my profile",
+				description: "Changes the display name or language. Email and phone changes need a verification step and are not available here.",
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/ProfileUpdateBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Profile updated",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/ProfileResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/me/addresses": {
+			get: {
+				tags: ["Customer"],
+				operationId: "listMyAddresses",
+				summary: "List my saved addresses",
+				responses: {
+					"200": {
+						description: "Saved addresses, default first",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/AddressListResponse" },
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			post: {
+				tags: ["Customer"],
+				operationId: "createMyAddress",
+				summary: "Save a delivery address",
+				description: "The landmark note is required because Buea addresses are landmark-relative. Setting isDefault clears the previous default.",
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/AddressBody" },
+						},
+					},
+				},
+				responses: {
+					"201": {
+						description: "Address saved",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/AddressResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/me/addresses/{id}": {
+			patch: {
+				tags: ["Customer"],
+				operationId: "updateMyAddress",
+				summary: "Edit a saved address",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/AddressUpdateBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Address updated",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/AddressResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			delete: {
+				tags: ["Customer"],
+				operationId: "deleteMyAddress",
+				summary: "Remove a saved address",
+				description: "Soft-deletes the address. If it was the default, the newest remaining address becomes the default.",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Address removed",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/MessageResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+
+		// ---------- cart ----------
+
+		"/api/cart": {
+			get: {
+				tags: ["Cart"],
+				operationId: "getMyCart",
+				summary: "Get my cart",
+				description: "Returns the active cart, or an empty cart shape when nothing was added yet.",
+				responses: {
+					"200": {
+						description: "The active cart",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CartResponse" },
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			delete: {
+				tags: ["Cart"],
+				operationId: "clearMyCart",
+				summary: "Empty my cart",
+				responses: {
+					"200": {
+						description: "Cart emptied",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CartResponse" },
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/cart/items": {
+			post: {
+				tags: ["Cart"],
+				operationId: "addCartItem",
+				summary: "Add an item to the cart",
+				description: "A cart holds items from one restaurant. Adding an item from another restaurant returns 409 with code RESTAURANT_MISMATCH unless confirmSwitch is true; then the old cart is cleared and the new item added. The same item with the same options is merged.",
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/CartAddBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Item added",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CartResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"409": {
+						description: "The cart belongs to another restaurant and the switch was not confirmed.",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/RestaurantMismatchResponse" },
+							},
+						},
+					},
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/cart/switch": {
+			post: {
+				tags: ["Cart"],
+				operationId: "switchCartRestaurant",
+				summary: "Confirm a restaurant switch",
+				description: "Call this only after the customer confirms. It clears the cart and adds the item from the new restaurant.",
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/CartSwitchBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Cart replaced with the new item",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CartResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/cart/items/{id}": {
+			patch: {
+				tags: ["Cart"],
+				operationId: "updateCartItem",
+				summary: "Change a cart line",
+				description: "Updates the quantity or replaces the selected options. Sending options that would duplicate another line returns 409.",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/CartUpdateBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Cart updated",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CartResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"409": { $ref: "#/components/responses/Conflict" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			delete: {
+				tags: ["Cart"],
+				operationId: "deleteCartItem",
+				summary: "Remove a cart line",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Line removed",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CartResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+
+		// ---------- checkout, orders and payments ----------
+
+		"/api/checkout": {
+			post: {
+				tags: ["Orders"],
+				operationId: "checkout",
+				summary: "Place an order and start payment",
+				description: "Online payment only. Revalidates availability, options and prices before charging. `PAYMENT_MODE=mock` returns an immediately successful payment and no link; `PAYMENT_MODE=fapshi` returns a hosted Fapshi link. A successful payment moves the order to PLACED; a failed or expired payment cancels it and restores the cart. The `Idempotency-Key` is converted into a stable Fapshi `externalId`, saved before the Fapshi call, and reused on every retry. Retrying with the same key returns `reused: true` and the same order, payment and link.",
+				parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }],
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/CheckoutBody" },
+						},
+					},
+				},
+				responses: {
+					"201": {
+						description: "Order created and payment started",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CheckoutResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"409": {
+						description: "An item is unavailable, a price changed, the cart changed during checkout, a different checkout is already waiting for payment, or this checkout attempt already failed. `CHECKOUT_IN_PROGRESS` includes the existing order and payment ids.",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CheckoutConflictResponse" },
+							},
+						},
+					},
+					"500": { $ref: "#/components/responses/ServerError" },
+					"502": {
+						description: "The payment provider refused the payment, or Resto could not confirm whether Fapshi created it. If the message asks you to retry, send the same `Idempotency-Key`; Resto looks the transaction up by `userId` + `externalId` before creating another one.",
+						content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+					},
+				},
+			},
+		},
+		"/api/orders": {
+			get: {
+				tags: ["Orders"],
+				operationId: "listMyOrders",
+				summary: "List my orders",
+				description: "Newest first. Use status to filter one state.",
+				parameters: [
+					{ $ref: "#/components/parameters/Page" },
+					{ $ref: "#/components/parameters/Limit" },
+					{
+						name: "status",
+						in: "query",
+						schema: {
+							type: "string",
+							enum: [
+								"PENDING_PAYMENT",
+								"PLACED",
+								"ACCEPTED",
+								"PREPARING",
+								"READY_FOR_PICKUP",
+								"OUT_FOR_DELIVERY",
+								"COMPLETED",
+								"DELIVERY_FAILED",
+								"CANCELLED",
+								"REJECTED",
+							],
+						},
+					},
+				],
+				responses: {
+					"200": {
+						description: "A page of orders",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/OrderListResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/orders/{id}": {
+			get: {
+				tags: ["Orders"],
+				operationId: "getMyOrder",
+				summary: "Track one order",
+				description: "Returns the order, its item snapshots, payment, review, refunds and the ordered event timeline.",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Order detail",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/OrderDetailResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/orders/{id}/cancel": {
+			post: {
+				tags: ["Orders"],
+				operationId: "cancelMyOrder",
+				summary: "Cancel an order",
+				description: "Allowed while the order is PENDING_PAYMENT or PLACED. After ACCEPTED, support must help. An unused payment link is expired. Cancelling a PENDING_PAYMENT order puts its items back into the cart when the cart is empty. If an online payment already succeeded, refundPending is true and finance reviews it.",
+				parameters: [
+					{ $ref: "#/components/parameters/Id" },
+					{ $ref: "#/components/parameters/IdempotencyKey" },
+				],
+				requestBody: {
+					required: false,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/CancelOrderBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Order cancelled",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/CancelOrderResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"409": { $ref: "#/components/responses/Conflict" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/orders/{id}/review": {
+			post: {
+				tags: ["Orders"],
+				operationId: "createOrderReview",
+				summary: "Review a completed order",
+				description: "Only the customer's own COMPLETED order can be reviewed, and only once.",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/ReviewBody" },
+						},
+					},
+				},
+				responses: {
+					"201": {
+						description: "Review saved",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/ReviewResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"409": { $ref: "#/components/responses/Conflict" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/payments": {
+			get: {
+				tags: ["Payments"],
+				operationId: "listMyPayments",
+				summary: "List my payments",
+				parameters: [
+					{ $ref: "#/components/parameters/Page" },
+					{ $ref: "#/components/parameters/Limit" },
+					{
+						name: "state",
+						in: "query",
+						schema: {
+							type: "string",
+							enum: ["PENDING", "SUCCEEDED", "FAILED", "EXPIRED", "UNKNOWN", "REFUNDED"],
+						},
+					},
+				],
+				responses: {
+					"200": {
+						description: "A page of payments with their order summary",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/PaymentListResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/payments/{id}/receipt": {
+			get: {
+				tags: ["Payments"],
+				operationId: "getMyPaymentReceipt",
+				summary: "Get a payment receipt",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Receipt with the order and its items",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/ReceiptResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/payments/{id}/verify": {
+			post: {
+				tags: ["Payments"],
+				operationId: "verifyMyPayment",
+				summary: "Re-check a pending payment",
+				description: "Asks Fapshi for the current state. Use it when the webhook was missed. If the payment has no `providerRef` yet, Resto looks it up by `userId` + `externalId`; this recovers a checkout whose initiate-pay response was lost. Mock payments are already final. If Fapshi reports SUCCESSFUL the order moves to PLACED; FAILED or EXPIRED closes the link, cancels an unpaid order and restores the cart.",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "The current payment and order state",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/PaymentVerifyResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"409": { $ref: "#/components/responses/Conflict" },
+					"500": { $ref: "#/components/responses/ServerError" },
+					"502": {
+						description: "Fapshi could not be reached or returned an unknown state.",
+						content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+					},
+				},
+			},
+		},
+
+		// ---------- notifications ----------
+
+		"/api/notifications": {
+			get: {
+				tags: ["Customer"],
+				operationId: "listMyNotifications",
+				summary: "List my notifications",
+				parameters: [
+					{ $ref: "#/components/parameters/Page" },
+					{ $ref: "#/components/parameters/Limit" },
+					{
+						name: "unread",
+						in: "query",
+						schema: { type: "string", enum: ["true", "false"] },
+						description: "Set to true to return unread notifications only.",
+					},
+				],
+				responses: {
+					"200": {
+						description: "A page of notifications and the unread count",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/NotificationListResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/notifications/read-all": {
+			post: {
+				tags: ["Customer"],
+				operationId: "markAllMyNotificationsRead",
+				summary: "Mark all notifications as read",
+				responses: {
+					"200": {
+						description: "How many notifications changed",
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									properties: {
+										message: { type: "string" },
+										updated: { type: "integer" },
+									},
+								},
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/notifications/{id}/read": {
+			patch: {
+				tags: ["Customer"],
+				operationId: "markMyNotificationRead",
+				summary: "Mark one notification as read",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Notification marked as read",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/MessageResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+
+		// ---------- support ----------
+
+		"/api/support/contact": {
+			get: {
+				tags: ["Support"],
+				operationId: "getSupportContact",
+				summary: "Get support contact details",
+				responses: {
+					"200": {
+						description: "Support phone, email and hours",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/SupportContactResponse" },
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/support": {
+			post: {
+				tags: ["Support"],
+				operationId: "createMySupportTicket",
+				summary: "Open a support ticket",
+				description: "An order can be attached for context. The order must belong to the customer.",
+				parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }],
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/SupportTicketBody" },
+						},
+					},
+				},
+				responses: {
+					"201": {
+						description: "Ticket created",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/SupportTicketResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			get: {
+				tags: ["Support"],
+				operationId: "listMySupportTickets",
+				summary: "List my support tickets",
+				parameters: [
+					{ $ref: "#/components/parameters/Page" },
+					{ $ref: "#/components/parameters/Limit" },
+					{
+						name: "status",
+						in: "query",
+						schema: { type: "string", enum: ["OPEN", "IN_PROGRESS", "RESOLVED"] },
+					},
+				],
+				responses: {
+					"200": {
+						description: "A page of tickets",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/SupportTicketListResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/support/{id}": {
+			get: {
+				tags: ["Support"],
+				operationId: "getMySupportTicket",
+				summary: "Get one support ticket",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Ticket detail",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/SupportTicketDetailResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+
+		// ---------- favourites ----------
+
+		"/api/favourites": {
+			get: {
+				tags: ["Customer"],
+				operationId: "listMyFavourites",
+				summary: "List my favourites",
+				responses: {
+					"200": {
+						description: "Saved restaurants and menu items",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/FavouritesResponse" },
+							},
+						},
+					},
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+			post: {
+				tags: ["Customer"],
+				operationId: "addMyFavourite",
+				summary: "Save a favourite",
+				description: "Send exactly one of restaurantId or menuItemId. Saving the same target twice returns 200 with alreadySaved semantics instead of creating a duplicate.",
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/FavouriteBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Already saved",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/FavouriteResponse" },
+							},
+						},
+					},
+					"201": {
+						description: "Favourite created",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/FavouriteResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+		"/api/favourites/{id}": {
+			delete: {
+				tags: ["Customer"],
+				operationId: "deleteMyFavourite",
+				summary: "Remove a favourite",
+				parameters: [{ $ref: "#/components/parameters/Id" }],
+				responses: {
+					"200": {
+						description: "Favourite removed",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/MessageResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": { $ref: "#/components/responses/Unauthorized" },
+					"403": { $ref: "#/components/responses/Forbidden" },
+					"404": { $ref: "#/components/responses/NotFound" },
+					"500": { $ref: "#/components/responses/ServerError" },
+				},
+			},
+		},
+
+		// ---------- payment webhooks ----------
+
+		"/api/webhooks/fapshi/payment": {
+			post: {
+				tags: ["Webhooks"],
+				operationId: "receiveFapshiWebhook",
+				summary: "Receive a Fapshi payment event",
+				description: "Public route called by Fapshi. It is authenticated by the static `x-wh-secret` header configured on the Fapshi dashboard, not by a bearer token. Fapshi retries failed deliveries, so unknown transactions are acknowledged with 200 and ignored.",
+				security: [],
+				parameters: [
+					{
+						name: "x-wh-secret",
+						in: "header",
+						required: true,
+						schema: { type: "string" },
+						description: "The webhook secret set on the Fapshi dashboard.",
+					},
+				],
+				requestBody: {
+					required: true,
+					content: {
+						"application/json": {
+							schema: { $ref: "#/components/schemas/FapshiWebhookBody" },
+						},
+					},
+				},
+				responses: {
+					"200": {
+						description: "Event accepted (or safely ignored)",
+						content: {
+							"application/json": {
+								schema: { $ref: "#/components/schemas/WebhookResponse" },
+							},
+						},
+					},
+					"400": { $ref: "#/components/responses/BadRequest" },
+					"401": {
+						description: "The x-wh-secret header is missing or wrong.",
+						content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+					},
 					"500": { $ref: "#/components/responses/ServerError" },
 				},
 			},

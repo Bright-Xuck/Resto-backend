@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import { adminIdempotencyRepository } from "../repositories/adminIdempotency.repository.ts";
+import { idempotencyRepository } from "../repositories/idempotency.repository.ts";
 
 const KEY_TTL_HOURS = 24;
 const MAX_KEY_LENGTH = 200;
+// A request that crashes mid-flight leaves a row with no saved response. After
+// this long the row is treated as abandoned so the client can retry.
+const STALE_PROCESSING_MS = 60_000;
 
 // Hashes the request body so the same key cannot be reused for a different action.
 function hashBody(body: unknown): string {
@@ -16,7 +19,7 @@ export async function requireIdempotency(req: Request, res: Response, next: Next
 	const userId = req.user?.sub;
 
 	if (!userId) {
-		res.status(401).json({ message: "You must be logged in as an admin." });
+		res.status(401).json({ message: "You must be logged in to use an Idempotency-Key." });
 		return;
 	}
 
@@ -39,35 +42,51 @@ export async function requireIdempotency(req: Request, res: Response, next: Next
 	const requestHash = hashBody(req.body);
 
 	try {
-		const existing = await adminIdempotencyRepository.find(userId, route, key);
+		const existing = await idempotencyRepository.find(userId, route, key);
 
-		if (existing && existing.expiresAt <= new Date()) {
-			await adminIdempotencyRepository.remove(existing.id);
-		} else if (existing) {
-			if (existing.requestHash !== requestHash) {
-				res.status(409).json({
-					message: "This Idempotency-Key was already used with a different request.",
-				});
-				return;
+		if (existing) {
+			if (existing.expiresAt <= new Date()) {
+				await idempotencyRepository.remove(existing.id);
+			} else {
+				if (existing.requestHash !== requestHash) {
+					res.status(409).json({
+						message: "This Idempotency-Key was already used with a different request.",
+					});
+					return;
+				}
+
+				// A row without a stored response means the first request is still
+				// running. If it is old, the process probably crashed; let the retry
+				// through so the checkout service can reconcile with Fapshi.
+				if (existing.responseStatus === null || existing.responseBody === null) {
+					const age = Date.now() - existing.createdAt.getTime();
+
+					if (age < STALE_PROCESSING_MS) {
+						res.status(409).json({
+							message: "A request with this Idempotency-Key is already being processed.",
+						});
+						return;
+					}
+
+					await idempotencyRepository.remove(existing.id);
+				} else {
+					const body = JSON.parse(existing.responseBody) as Record<string, unknown>;
+
+					// Checkout includes a `reused` flag. Mark a replayed response so
+					// the client can tell it is looking at an earlier result.
+					if (body && typeof body === "object" && "reused" in body) {
+						body.reused = true;
+					}
+
+					res.status(existing.responseStatus).json(body);
+					return;
+				}
 			}
-
-			// A row without a stored response means the first request is still running.
-			if (existing.responseStatus === null || existing.responseBody === null) {
-				res.status(409).json({
-					message: "A request with this Idempotency-Key is already being processed.",
-				});
-				return;
-			}
-
-			res
-				.status(existing.responseStatus)
-				.json(JSON.parse(existing.responseBody) as Record<string, unknown>);
-			return;
 		}
 
 		const recordId = randomUUID();
 
-		await adminIdempotencyRepository.create({
+		await idempotencyRepository.create({
 			id: recordId,
 			userId,
 			route,
@@ -82,17 +101,22 @@ export async function requireIdempotency(req: Request, res: Response, next: Next
 			const status = res.statusCode;
 
 			// Failures are removed so the client can retry with the same key.
-			if (status >= 200 && status < 300) {
-				void adminIdempotencyRepository
-					.saveResponse(recordId, status, JSON.stringify(body))
-					.catch((error) => console.error("Idempotency save failed:", error));
-			} else {
-				void adminIdempotencyRepository
+			if (status < 200 || status >= 300) {
+				void idempotencyRepository
 					.remove(recordId)
 					.catch((error) => console.error("Idempotency cleanup failed:", error));
+
+				return originalJson(body);
 			}
 
-			return originalJson(body);
+			// Save before sending so an immediate retry replays the response
+			// instead of finding a key that is still being processed.
+			idempotencyRepository
+				.saveResponse(recordId, status, JSON.stringify(body))
+				.catch((error) => console.error("Idempotency save failed:", error))
+				.finally(() => originalJson(body));
+
+			return res;
 		}) as Response["json"];
 
 		next();

@@ -1,7 +1,8 @@
 import { prisma } from "../config/prisma.ts";
 
-// Stores and replays responses for admin requests that carry an Idempotency-Key.
-export const adminIdempotencyRepository = {
+// Stores and replays responses for any authenticated request that carries an
+// Idempotency-Key header.
+export const idempotencyRepository = {
 	find(userId: string, route: string, key: string) {
 		return prisma.idempotencyKey.findUnique({
 			where: { userId_route_key: { userId, route, key } },

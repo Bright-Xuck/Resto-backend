@@ -5,7 +5,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  schemas  = ["identity", "admin", "catalog", "ordering", "payments", "dispatch"]
+  schemas  = ["identity", "admin", "catalog", "cart", "ordering", "payments", "dispatch", "notifications", "support"]
 }
 
 enum UserType {
@@ -75,27 +75,33 @@ model User {
   updatedAt       DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt       DateTime?  @map("deleted_at") @db.Timestamptz(6)
 
-  refreshTokens               RefreshToken[]
-  emailTokens                 EmailToken[]
-  consents                    UserConsent[]
-  auditLogs                   AuditLog[]
-  merchantApplications        MerchantApplication[]  @relation("MerchantApplicant")
+  refreshTokens                RefreshToken[]
+  emailTokens                  EmailToken[]
+  consents                     UserConsent[]
+  auditLogs                    AuditLog[]
+  merchantApplications         MerchantApplication[] @relation("MerchantApplicant")
   reviewedMerchantApplications MerchantApplication[] @relation("MerchantApplicationReviewer")
-  riderApplications           RiderApplication[]     @relation("RiderApplicant")
-  reviewedRiderApplications   RiderApplication[]     @relation("RiderApplicationReviewer")
-  resolvedModerationReports   ModerationReport[]     @relation("ModerationReportResolver")
-  updatedSettings             PlatformSetting[]      @relation("PlatformSettingEditor")
-  adminMfa                    AdminMfa?
-  adminRecoveryCodes          AdminRecoveryCode[]
-  restaurants                 Restaurant[]           @relation("RestaurantOwner")
-  customerOrders              Order[]                @relation("CustomerOrders")
-  riderOrders                 Order[]                @relation("RiderOrders")
-  createdOrderEvents          OrderEvent[]           @relation("OrderEventCreator")
-  refundsIssued               Refund[]               @relation("RefundIssuer")
-  wallet                      Wallet?
-  ledgerEntriesCreated        WalletLedgerEntry[]    @relation("LedgerEntryCreator")
-  riderProfile                RiderProfile?
-  idempotencyKeys             IdempotencyKey[]
+  riderApplications            RiderApplication[]    @relation("RiderApplicant")
+  reviewedRiderApplications    RiderApplication[]    @relation("RiderApplicationReviewer")
+  resolvedModerationReports    ModerationReport[]    @relation("ModerationReportResolver")
+  updatedSettings              PlatformSetting[]     @relation("PlatformSettingEditor")
+  adminMfa                     AdminMfa?
+  adminRecoveryCodes           AdminRecoveryCode[]
+  restaurants                  Restaurant[]          @relation("RestaurantOwner")
+  customerOrders               Order[]               @relation("CustomerOrders")
+  riderOrders                  Order[]               @relation("RiderOrders")
+  createdOrderEvents           OrderEvent[]          @relation("OrderEventCreator")
+  refundsIssued                Refund[]              @relation("RefundIssuer")
+  wallet                       Wallet?
+  ledgerEntriesCreated         WalletLedgerEntry[]   @relation("LedgerEntryCreator")
+  riderProfile                 RiderProfile?
+  idempotencyKeys              IdempotencyKey[]
+  cart                         Cart?
+  addresses                    Address[]
+  reviews                      Review[]              @relation("CustomerReviews")
+  favourites                   Favourite[]           @relation("CustomerFavourites")
+  supportTickets               SupportTicket[]       @relation("CustomerSupportTickets")
+  notifications                Notification[]
 
   @@map("users")
   @@schema("identity")
@@ -105,7 +111,7 @@ model RefreshToken {
   id            String    @id @db.Uuid
   userId        String    @map("user_id") @db.Uuid
   familyId      String    @map("family_id") @db.Uuid
-  tokenHash     Bytes     @map("token_hash") @unique
+  tokenHash     Bytes     @unique @map("token_hash")
   deviceId      String?   @map("device_id")
   issuedAt      DateTime  @default(now()) @map("issued_at") @db.Timestamptz(6)
   expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
@@ -124,7 +130,7 @@ model EmailToken {
   id        String            @id @db.Uuid
   userId    String            @map("user_id") @db.Uuid
   purpose   EmailTokenPurpose
-  tokenHash Bytes             @map("token_hash") @unique
+  tokenHash Bytes             @unique @map("token_hash")
   expiresAt DateTime          @map("expires_at") @db.Timestamptz(6)
   usedAt    DateTime?         @map("used_at") @db.Timestamptz(6)
 
@@ -235,18 +241,18 @@ model MerchantApplication {
 }
 
 model RiderApplication {
-  id                String            @id @db.Uuid
-  userId            String            @map("user_id") @db.Uuid
-  vehicleType       VehicleType
-  nationalIdUrl     String?           @map("national_id_url")
-  licenceUrl        String?           @map("licence_url")
-  bikeRegistrationUrl String?         @map("bike_registration_url")
-  status            ApplicationStatus @default(PENDING)
-  decisionNote      String?           @map("decision_note")
-  reviewedById      String?           @map("reviewed_by_id") @db.Uuid
-  reviewedAt        DateTime?         @map("reviewed_at") @db.Timestamptz(6)
-  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                  String            @id @db.Uuid
+  userId              String            @map("user_id") @db.Uuid
+  vehicleType         VehicleType
+  nationalIdUrl       String?           @map("national_id_url")
+  licenceUrl          String?           @map("licence_url")
+  bikeRegistrationUrl String?           @map("bike_registration_url")
+  status              ApplicationStatus @default(PENDING)
+  decisionNote        String?           @map("decision_note")
+  reviewedById        String?           @map("reviewed_by_id") @db.Uuid
+  reviewedAt          DateTime?         @map("reviewed_at") @db.Timestamptz(6)
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   user       User  @relation("RiderApplicant", fields: [userId], references: [id])
   reviewedBy User? @relation("RiderApplicationReviewer", fields: [reviewedById], references: [id])
@@ -303,7 +309,7 @@ model AdminMfa {
 model AdminRecoveryCode {
   id        String    @id @db.Uuid
   userId    String    @map("user_id") @db.Uuid
-  codeHash  Bytes     @map("code_hash") @unique
+  codeHash  Bytes     @unique @map("code_hash")
   usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
@@ -364,12 +370,22 @@ model Restaurant {
   status            RestaurantStatus @default(PENDING)
   isOpen            Boolean          @default(false) @map("is_open")
   commissionPercent Int              @default(10) @map("commission_percent")
+  description       String?
+  imageUrl          String?          @map("image_url")
+  offersDelivery    Boolean          @default(true) @map("offers_delivery")
+  offersPickup      Boolean          @default(true) @map("offers_pickup")
+  minOrderFcfa      Int              @default(0) @map("min_order_fcfa")
+  deliveryFeeFcfa   Int?             @map("delivery_fee_fcfa")
+  deliveryRadiusKm  Float?           @map("delivery_radius_km")
   createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  owner     User       @relation("RestaurantOwner", fields: [ownerId], references: [id])
-  menuItems MenuItem[]
-  orders    Order[]
+  owner      User        @relation("RestaurantOwner", fields: [ownerId], references: [id])
+  menuItems  MenuItem[]
+  orders     Order[]
+  carts      Cart[]
+  reviews    Review[]
+  favourites Favourite[]
 
   @@index([status])
   @@index([ownerId])
@@ -378,17 +394,24 @@ model Restaurant {
 }
 
 model MenuItem {
-  id               String              @id @db.Uuid
-  restaurantId     String              @map("restaurant_id") @db.Uuid
+  id               String               @id @db.Uuid
+  restaurantId     String               @map("restaurant_id") @db.Uuid
   name             String
-  priceFcfa        Int                 @map("price_fcfa")
-  isAvailable      Boolean             @default(true) @map("is_available")
+  description      String?
+  imageUrl         String?              @map("image_url")
+  category         String?
+  priceFcfa        Int                  @map("price_fcfa")
+  isAvailable      Boolean              @default(true) @map("is_available")
   moderationStatus ItemModerationStatus @default(VISIBLE) @map("moderation_status")
-  moderationNote   String?             @map("moderation_note")
-  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  moderationNote   String?              @map("moderation_note")
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurant   Restaurant            @relation(fields: [restaurantId], references: [id])
+  optionGroups MenuItemOptionGroup[]
+  cartItems    CartItem[]
+  orderItems   OrderItem[]
+  favourites   Favourite[]
 
   @@index([restaurantId])
   @@index([moderationStatus])
@@ -399,6 +422,7 @@ model MenuItem {
 // ---------- ordering module (minimal, extended by the ordering module) ----------
 
 enum OrderStatus {
+  PENDING_PAYMENT
   PLACED
   ACCEPTED
   PREPARING
@@ -421,27 +445,48 @@ enum PaymentMethod {
   @@schema("ordering")
 }
 
-model Order {
-  id            String        @id @db.Uuid
-  reference     String        @unique
-  customerId    String        @map("customer_id") @db.Uuid
-  restaurantId  String        @map("restaurant_id") @db.Uuid
-  riderId       String?       @map("rider_id") @db.Uuid
-  status        OrderStatus   @default(PLACED)
-  totalFcfa     Int           @map("total_fcfa")
-  paymentMethod PaymentMethod @map("payment_method")
-  version       Int           @default(1)
-  placedAt      DateTime      @default(now()) @map("placed_at") @db.Timestamptz(6)
-  completedAt   DateTime?     @map("completed_at") @db.Timestamptz(6)
-  cancelledAt   DateTime?     @map("cancelled_at") @db.Timestamptz(6)
-  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+enum FulfilmentMethod {
+  PICKUP
+  DELIVERY
 
-  customer   User          @relation("CustomerOrders", fields: [customerId], references: [id])
-  restaurant Restaurant    @relation(fields: [restaurantId], references: [id])
-  rider      User?         @relation("RiderOrders", fields: [riderId], references: [id])
-  events     OrderEvent[]
-  payment    Payment?
-  refunds    Refund[]
+  @@map("fulfilment_method")
+  @@schema("ordering")
+}
+
+model Order {
+  id                 String           @id @db.Uuid
+  reference          String           @unique
+  customerId         String           @map("customer_id") @db.Uuid
+  restaurantId       String           @map("restaurant_id") @db.Uuid
+  riderId            String?          @map("rider_id") @db.Uuid
+  status             OrderStatus      @default(PENDING_PAYMENT)
+  fulfilmentMethod   FulfilmentMethod @default(DELIVERY) @map("fulfilment_method")
+  subtotalFcfa       Int              @default(0) @map("subtotal_fcfa")
+  deliveryFeeFcfa    Int              @default(0) @map("delivery_fee_fcfa")
+  serviceFeeFcfa     Int              @default(0) @map("service_fee_fcfa")
+  taxFcfa            Int              @default(0) @map("tax_fcfa")
+  discountFcfa       Int              @default(0) @map("discount_fcfa")
+  totalFcfa          Int              @map("total_fcfa")
+  paymentMethod      PaymentMethod    @map("payment_method")
+  customerNote       String?          @map("customer_note")
+  addressSnapshot    String?          @map("address_snapshot")
+  cancellationReason String?          @map("cancellation_reason")
+  version            Int              @default(1)
+  placedAt           DateTime         @default(now()) @map("placed_at") @db.Timestamptz(6)
+  completedAt        DateTime?        @map("completed_at") @db.Timestamptz(6)
+  cancelledAt        DateTime?        @map("cancelled_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer       User            @relation("CustomerOrders", fields: [customerId], references: [id])
+  restaurant     Restaurant      @relation(fields: [restaurantId], references: [id])
+  rider          User?           @relation("RiderOrders", fields: [riderId], references: [id])
+  events         OrderEvent[]
+  items          OrderItem[]
+  payment        Payment?
+  refunds        Refund[]
+  review         Review?
+  notifications  Notification[]
+  supportTickets SupportTicket[]
 
   @@index([status])
   @@index([customerId])
@@ -476,6 +521,7 @@ enum PaymentState {
   PENDING
   SUCCEEDED
   FAILED
+  EXPIRED
   UNKNOWN
   REFUNDED
 
@@ -484,14 +530,22 @@ enum PaymentState {
 }
 
 model Payment {
-  id          String       @id @db.Uuid
-  orderId     String       @unique @map("order_id") @db.Uuid
-  state       PaymentState @default(PENDING)
-  amountFcfa  Int          @map("amount_fcfa")
-  provider    String?
-  providerRef String?      @map("provider_ref")
-  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                  String       @id @db.Uuid
+  orderId             String       @unique @map("order_id") @db.Uuid
+  state               PaymentState @default(PENDING)
+  amountFcfa          Int          @map("amount_fcfa")
+  provider            String?
+  providerRef         String?      @map("provider_ref")
+  paymentLink         String?      @map("payment_link")
+  // Stable id sent to Fapshi. Fapshi does not enforce uniqueness, so Resto
+  // stores it before calling and reuses it when a request is retried.
+  externalId          String?      @unique @map("external_id")
+  // Short-lived lock that stops two retries from creating two Fapshi links.
+  initiationStartedAt DateTime?    @map("initiation_started_at") @db.Timestamptz(6)
+  expiresAt           DateTime?    @map("expires_at") @db.Timestamptz(6)
+  failureReason       String?      @map("failure_reason")
+  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   order   Order    @relation(fields: [orderId], references: [id])
   refunds Refund[]
@@ -583,4 +637,247 @@ model RiderProfile {
 
   @@map("rider_profiles")
   @@schema("dispatch")
+}
+
+// ---------- cart module ----------
+
+// One active cart per customer. restaurantId is empty until the first item is added.
+model Cart {
+  id           String   @id @db.Uuid
+  customerId   String   @unique @map("customer_id") @db.Uuid
+  restaurantId String?  @map("restaurant_id") @db.Uuid
+  version      Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer   User        @relation(fields: [customerId], references: [id])
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id])
+  items      CartItem[]
+
+  @@map("carts")
+  @@schema("cart")
+}
+
+model CartItem {
+  id              String   @id @db.Uuid
+  cartId          String   @map("cart_id") @db.Uuid
+  menuItemId      String   @map("menu_item_id") @db.Uuid
+  quantity        Int      @default(1)
+  unitPriceFcfa   Int      @map("unit_price_fcfa")
+  optionsKey      String   @default("") @map("options_key")
+  optionsSnapshot String?  @map("options_snapshot")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cart            Cart             @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  menuItem        MenuItem         @relation(fields: [menuItemId], references: [id])
+  selectedOptions CartItemOption[]
+
+  @@unique([cartId, menuItemId, optionsKey])
+  @@index([menuItemId])
+  @@map("cart_items")
+  @@schema("cart")
+}
+
+model CartItemOption {
+  id             String @id @db.Uuid
+  cartItemId     String @map("cart_item_id") @db.Uuid
+  optionId       String @map("option_id") @db.Uuid
+  priceDeltaFcfa Int    @map("price_delta_fcfa")
+
+  cartItem CartItem       @relation(fields: [cartItemId], references: [id], onDelete: Cascade)
+  option   MenuItemOption @relation(fields: [optionId], references: [id])
+
+  @@unique([cartItemId, optionId])
+  @@map("cart_item_options")
+  @@schema("cart")
+}
+
+// ---------- catalog options (customer menu customisations) ----------
+
+model MenuItemOptionGroup {
+  id         String   @id @db.Uuid
+  menuItemId String   @map("menu_item_id") @db.Uuid
+  name       String
+  required   Boolean  @default(false)
+  minSelect  Int      @default(0) @map("min_select")
+  maxSelect  Int      @default(1) @map("max_select")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  menuItem MenuItem         @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  options  MenuItemOption[]
+
+  @@index([menuItemId])
+  @@map("menu_item_option_groups")
+  @@schema("catalog")
+}
+
+model MenuItemOption {
+  id             String   @id @db.Uuid
+  groupId        String   @map("group_id") @db.Uuid
+  name           String
+  priceDeltaFcfa Int      @default(0) @map("price_delta_fcfa")
+  isAvailable    Boolean  @default(true) @map("is_available")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group           MenuItemOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  cartItemOptions CartItemOption[]
+
+  @@index([groupId])
+  @@map("menu_item_options")
+  @@schema("catalog")
+}
+
+// ---------- ordering additions ----------
+
+// Landmark note is mandatory because Buea addresses are landmark-relative (CT-4).
+model Address {
+  id            String    @id @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  label         String?
+  recipientName String    @map("recipient_name")
+  phone         String
+  street        String
+  city          String    @default("Buea")
+  landmarkNote  String    @map("landmark_note")
+  isDefault     Boolean   @default(false) @map("is_default")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("addresses")
+  @@schema("ordering")
+}
+
+// Name and price are snapshots so later menu edits do not change history.
+model OrderItem {
+  id              String   @id @db.Uuid
+  orderId         String   @map("order_id") @db.Uuid
+  menuItemId      String?  @map("menu_item_id") @db.Uuid
+  name            String
+  unitPriceFcfa   Int      @map("unit_price_fcfa")
+  quantity        Int
+  optionsSnapshot String?  @map("options_snapshot")
+  lineTotalFcfa   Int      @map("line_total_fcfa")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@map("order_items")
+  @@schema("ordering")
+}
+
+// ---------- support module ----------
+
+enum SupportTicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+
+  @@map("support_ticket_status")
+  @@schema("support")
+}
+
+enum SupportTicketCategory {
+  ACCOUNT
+  ORDER
+  PAYMENT
+  DELIVERY
+  OTHER
+
+  @@map("support_ticket_category")
+  @@schema("support")
+}
+
+model Review {
+  id           String   @id @db.Uuid
+  orderId      String   @unique @map("order_id") @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  restaurantId String   @map("restaurant_id") @db.Uuid
+  rating       Int
+  comment      String?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order      Order      @relation(fields: [orderId], references: [id])
+  customer   User       @relation("CustomerReviews", fields: [customerId], references: [id])
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+
+  @@index([restaurantId, createdAt])
+  @@map("reviews")
+  @@schema("support")
+}
+
+// A favourite points at either a restaurant or a menu item, never both.
+model Favourite {
+  id           String   @id @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  restaurantId String?  @map("restaurant_id") @db.Uuid
+  menuItemId   String?  @map("menu_item_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer   User        @relation("CustomerFavourites", fields: [customerId], references: [id])
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItem   MenuItem?   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, restaurantId])
+  @@unique([customerId, menuItemId])
+  @@map("favourites")
+  @@schema("support")
+}
+
+model SupportTicket {
+  id         String                @id @db.Uuid
+  customerId String                @map("customer_id") @db.Uuid
+  orderId    String?               @map("order_id") @db.Uuid
+  category   SupportTicketCategory
+  subject    String
+  message    String
+  status     SupportTicketStatus   @default(OPEN)
+  createdAt  DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer User   @relation("CustomerSupportTickets", fields: [customerId], references: [id])
+  order    Order? @relation(fields: [orderId], references: [id])
+
+  @@index([customerId, createdAt])
+  @@map("support_tickets")
+  @@schema("support")
+}
+
+// ---------- notifications module ----------
+
+enum NotificationType {
+  ORDER
+  ORDER_STATUS
+  PAYMENT
+  CANCELLATION
+  REFUND
+  ACCOUNT
+
+  @@map("notification_type")
+  @@schema("notifications")
+}
+
+model Notification {
+  id        String           @id @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String
+  body      String
+  orderId   String?          @map("order_id") @db.Uuid
+  readAt    DateTime?        @map("read_at") @db.Timestamptz(6)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user  User   @relation(fields: [userId], references: [id])
+  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+  @@schema("notifications")
 }

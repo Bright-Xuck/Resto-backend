@@ -49,6 +49,47 @@ const orderIds = {
 	placed: "10000000-0000-4000-8000-000000000003",
 };
 
+const optionGroupIds = {
+	ndolePortion: "18000000-0000-4000-8000-000000000001",
+	ndoleSpice: "18000000-0000-4000-8000-000000000002",
+	pouletSide: "18000000-0000-4000-8000-000000000003",
+};
+
+const optionIds = {
+	ndoleRegular: "19000000-0000-4000-8000-000000000001",
+	ndoleLarge: "19000000-0000-4000-8000-000000000002",
+	ndoleMild: "19000000-0000-4000-8000-000000000003",
+	ndoleHot: "19000000-0000-4000-8000-000000000004",
+	pouletPlantain: "19000000-0000-4000-8000-000000000005",
+	pouletFries: "19000000-0000-4000-8000-000000000006",
+};
+
+const addressIds = {
+	aliceHome: "1a000000-0000-4000-8000-000000000001",
+	aliceWork: "1a000000-0000-4000-8000-000000000002",
+	bobHome: "1a000000-0000-4000-8000-000000000003",
+};
+
+const orderItemIds = {
+	completedNdole: "1b000000-0000-4000-8000-000000000001",
+	inDeliveryNdole: "1b000000-0000-4000-8000-000000000002",
+	placedBeignets: "1b000000-0000-4000-8000-000000000003",
+};
+
+const favouriteIds = {
+	aliceRestaurant: "1c000000-0000-4000-8000-000000000001",
+	aliceItem: "1c000000-0000-4000-8000-000000000002",
+	bobRestaurant: "1c000000-0000-4000-8000-000000000003",
+};
+
+const notificationIds = {
+	aliceOrder: "1d000000-0000-4000-8000-000000000001",
+	alicePayment: "1d000000-0000-4000-8000-000000000002",
+	bobOrder: "1d000000-0000-4000-8000-000000000003",
+};
+
+const supportTicketId = "1e000000-0000-4000-8000-000000000001";
+
 const walletIds = {
 	alice: "11000000-0000-4000-8000-000000000001",
 	bob: "11000000-0000-4000-8000-000000000002",
@@ -273,64 +314,203 @@ async function seedApplications() {
 }
 
 // Creates two restaurants and a small menu, including one flagged item.
+// Upserts are used so re-running the seed refreshes the demo content.
 async function seedCatalog() {
-	await prisma.restaurant.createMany({
+	await prisma.restaurant.upsert({
+		where: { id: restaurantIds.mamaNgo },
+		update: {
+			name: "Chez Mama Ngo",
+			category: "Local dishes",
+			description: "Home-style Cameroonian dishes cooked fresh every day.",
+			imageUrl: "https://images.example.com/restaurants/mama-ngo.jpg",
+			address: "Mvog-Mbi, Yaounde",
+			isOpen: true,
+			offersDelivery: true,
+			offersPickup: true,
+			minOrderFcfa: 1000,
+			deliveryFeeFcfa: 1000,
+			deliveryRadiusKm: 8,
+		},
+		create: {
+			id: restaurantIds.mamaNgo,
+			ownerId: merchantIds.mamaNgo,
+			name: "Chez Mama Ngo",
+			category: "Local dishes",
+			description: "Home-style Cameroonian dishes cooked fresh every day.",
+			imageUrl: "https://images.example.com/restaurants/mama-ngo.jpg",
+			phone: "+237677000003",
+			address: "Mvog-Mbi, Yaounde",
+			status: "APPROVED",
+			isOpen: true,
+			commissionPercent: 10,
+			offersDelivery: true,
+			offersPickup: true,
+			minOrderFcfa: 1000,
+			deliveryFeeFcfa: 1000,
+			deliveryRadiusKm: 8,
+		},
+	});
+
+	await prisma.restaurant.upsert({
+		where: { id: restaurantIds.chezTino },
+		update: {
+			name: "Chez Tino Grill",
+			category: "Grill",
+			description: "Charcoal-grilled chicken and fish with spicy sides.",
+			imageUrl: "https://images.example.com/restaurants/tino-grill.jpg",
+			address: "Bonapriso, Douala",
+			isOpen: false,
+			offersDelivery: true,
+			offersPickup: false,
+			minOrderFcfa: 1500,
+			deliveryFeeFcfa: 1500,
+			deliveryRadiusKm: 5,
+		},
+		create: {
+			id: restaurantIds.chezTino,
+			ownerId: merchantIds.chezTino,
+			name: "Chez Tino Grill",
+			category: "Grill",
+			description: "Charcoal-grilled chicken and fish with spicy sides.",
+			imageUrl: "https://images.example.com/restaurants/tino-grill.jpg",
+			phone: "+237677000004",
+			address: "Bonapriso, Douala",
+			status: "APPROVED",
+			isOpen: false,
+			commissionPercent: 12,
+			offersDelivery: true,
+			offersPickup: false,
+			minOrderFcfa: 1500,
+			deliveryFeeFcfa: 1500,
+			deliveryRadiusKm: 5,
+		},
+	});
+
+	const menuItems = [
+		{
+			id: menuItemIds.ndole,
+			restaurantId: restaurantIds.mamaNgo,
+			name: "Ndole with plantain",
+			description: "Bitterleaf and groundnut stew with beef and fried plantain.",
+			imageUrl: "https://images.example.com/menu/ndole.jpg",
+			category: "Main dishes",
+			priceFcfa: 2500,
+		},
+		{
+			id: menuItemIds.pouletDg,
+			restaurantId: restaurantIds.mamaNgo,
+			name: "Poulet DG",
+			description: "Chicken with fried plantain, carrots and green beans.",
+			imageUrl: "https://images.example.com/menu/poulet-dg.jpg",
+			category: "Main dishes",
+			priceFcfa: 3500,
+		},
+		{
+			id: menuItemIds.eru,
+			restaurantId: restaurantIds.mamaNgo,
+			name: "Eru and water fufu",
+			description: "Eru leaves cooked with palm oil, served with water fufu.",
+			imageUrl: "https://images.example.com/menu/eru.jpg",
+			category: "Main dishes",
+			priceFcfa: 2000,
+			moderationStatus: "FLAGGED" as const,
+			moderationNote: "A customer reported a missing price photo.",
+		},
+		{
+			id: menuItemIds.beignets,
+			restaurantId: restaurantIds.chezTino,
+			name: "Beignets and beans",
+			description: "Sweet fried dough balls with spicy bean stew.",
+			imageUrl: "https://images.example.com/menu/beignets.jpg",
+			category: "Breakfast",
+			priceFcfa: 1000,
+			isAvailable: false,
+		},
+	];
+
+	for (const item of menuItems) {
+		await prisma.menuItem.upsert({
+			where: { id: item.id },
+			update: {
+				name: item.name,
+				description: item.description,
+				imageUrl: item.imageUrl,
+				category: item.category,
+				priceFcfa: item.priceFcfa,
+			},
+			create: item,
+		});
+	}
+
+	// Option groups let the customer app show required choices and add-on prices.
+	await prisma.menuItemOptionGroup.createMany({
 		skipDuplicates: true,
 		data: [
 			{
-				id: restaurantIds.mamaNgo,
-				ownerId: merchantIds.mamaNgo,
-				name: "Chez Mama Ngo",
-				category: "Local dishes",
-				phone: "+237677000003",
-				address: "Mvog-Mbi, Yaounde",
-				status: "APPROVED",
-				isOpen: true,
-				commissionPercent: 10,
+				id: optionGroupIds.ndolePortion,
+				menuItemId: menuItemIds.ndole,
+				name: "Portion",
+				required: true,
+				minSelect: 1,
+				maxSelect: 1,
 			},
 			{
-				id: restaurantIds.chezTino,
-				ownerId: merchantIds.chezTino,
-				name: "Chez Tino Grill",
-				category: "Grill",
-				phone: "+237677000004",
-				address: "Bonapriso, Douala",
-				status: "APPROVED",
-				isOpen: false,
-				commissionPercent: 12,
+				id: optionGroupIds.ndoleSpice,
+				menuItemId: menuItemIds.ndole,
+				name: "Spice level",
+				required: false,
+				minSelect: 0,
+				maxSelect: 1,
+			},
+			{
+				id: optionGroupIds.pouletSide,
+				menuItemId: menuItemIds.pouletDg,
+				name: "Side",
+				required: true,
+				minSelect: 1,
+				maxSelect: 1,
 			},
 		],
 	});
 
-	await prisma.menuItem.createMany({
+	await prisma.menuItemOption.createMany({
 		skipDuplicates: true,
 		data: [
 			{
-				id: menuItemIds.ndole,
-				restaurantId: restaurantIds.mamaNgo,
-				name: "Ndole with plantain",
-				priceFcfa: 2500,
+				id: optionIds.ndoleRegular,
+				groupId: optionGroupIds.ndolePortion,
+				name: "Regular",
+				priceDeltaFcfa: 0,
 			},
 			{
-				id: menuItemIds.pouletDg,
-				restaurantId: restaurantIds.mamaNgo,
-				name: "Poulet DG",
-				priceFcfa: 3500,
+				id: optionIds.ndoleLarge,
+				groupId: optionGroupIds.ndolePortion,
+				name: "Large",
+				priceDeltaFcfa: 500,
 			},
 			{
-				id: menuItemIds.eru,
-				restaurantId: restaurantIds.mamaNgo,
-				name: "Eru and water fufu",
-				priceFcfa: 2000,
-				moderationStatus: "FLAGGED",
-				moderationNote: "A customer reported a missing price photo.",
+				id: optionIds.ndoleMild,
+				groupId: optionGroupIds.ndoleSpice,
+				name: "Mild",
+				priceDeltaFcfa: 0,
 			},
 			{
-				id: menuItemIds.beignets,
-				restaurantId: restaurantIds.chezTino,
-				name: "Beignets and beans",
-				priceFcfa: 1000,
-				isAvailable: false,
+				id: optionIds.ndoleHot,
+				groupId: optionGroupIds.ndoleSpice,
+				name: "Hot",
+				priceDeltaFcfa: 0,
+			},
+			{
+				id: optionIds.pouletPlantain,
+				groupId: optionGroupIds.pouletSide,
+				name: "Extra plantain",
+				priceDeltaFcfa: 300,
+			},
+			{
+				id: optionIds.pouletFries,
+				groupId: optionGroupIds.pouletSide,
+				name: "Fries",
+				priceDeltaFcfa: 500,
 			},
 		],
 	});
@@ -350,6 +530,7 @@ async function seedCatalog() {
 }
 
 // Creates orders in different states with payments so dashboards have numbers.
+// Totals must match subtotal + fees because the database checks it.
 async function seedOrders() {
 	await prisma.order.createMany({
 		skipDuplicates: true,
@@ -361,8 +542,20 @@ async function seedOrders() {
 				restaurantId: restaurantIds.mamaNgo,
 				riderId: riderIds.paul,
 				status: "COMPLETED",
+				fulfilmentMethod: "DELIVERY",
+				subtotalFcfa: 5000,
+				deliveryFeeFcfa: 1000,
 				totalFcfa: 6000,
 				paymentMethod: "ONLINE",
+				customerNote: "Please call when you reach the junction.",
+				addressSnapshot: JSON.stringify({
+					label: "Home",
+					recipientName: "Alice Mbarga",
+					phone: "+237677000001",
+					street: "Molyko, near the university gate",
+					city: "Buea",
+					landmarkNote: "Opposite the blue pharmacy.",
+				}),
 				version: 2,
 				placedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
 				completedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 + 45 * 60 * 1000),
@@ -374,8 +567,19 @@ async function seedOrders() {
 				restaurantId: restaurantIds.mamaNgo,
 				riderId: riderIds.paul,
 				status: "OUT_FOR_DELIVERY",
+				fulfilmentMethod: "DELIVERY",
+				subtotalFcfa: 2500,
+				deliveryFeeFcfa: 1000,
 				totalFcfa: 3500,
 				paymentMethod: "ONLINE",
+				addressSnapshot: JSON.stringify({
+					label: "Home",
+					recipientName: "Bob Nkeng",
+					phone: "+237677000002",
+					street: "Bomaka, main road",
+					city: "Buea",
+					landmarkNote: "Next to the yellow container shop.",
+				}),
 				version: 2,
 				placedAt: new Date(Date.now() - 40 * 60 * 1000),
 			},
@@ -385,8 +589,12 @@ async function seedOrders() {
 				customerId: customerIds.alice,
 				restaurantId: restaurantIds.chezTino,
 				status: "PLACED",
-				totalFcfa: 2000,
-				paymentMethod: "COD",
+				fulfilmentMethod: "PICKUP",
+				subtotalFcfa: 1000,
+				deliveryFeeFcfa: 0,
+				totalFcfa: 1000,
+				paymentMethod: "ONLINE",
+				version: 1,
 				placedAt: new Date(Date.now() - 10 * 60 * 1000),
 			},
 		],
@@ -428,7 +636,44 @@ async function seedOrders() {
 		],
 	});
 
-	// Only online orders have a payment row; cash orders are paid on delivery.
+	// Item names and prices are snapshots so history does not change with the menu.
+	await prisma.orderItem.createMany({
+		skipDuplicates: true,
+		data: [
+			{
+				id: orderItemIds.completedNdole,
+				orderId: orderIds.completed,
+				menuItemId: menuItemIds.ndole,
+				name: "Ndole with plantain",
+				unitPriceFcfa: 2500,
+				quantity: 2,
+				optionsSnapshot: JSON.stringify([
+					{ name: "Large", priceDeltaFcfa: 0, group: "Portion" },
+				]),
+				lineTotalFcfa: 5000,
+			},
+			{
+				id: orderItemIds.inDeliveryNdole,
+				orderId: orderIds.inDelivery,
+				menuItemId: menuItemIds.ndole,
+				name: "Ndole with plantain",
+				unitPriceFcfa: 2500,
+				quantity: 1,
+				lineTotalFcfa: 2500,
+			},
+			{
+				id: orderItemIds.placedBeignets,
+				orderId: orderIds.placed,
+				menuItemId: menuItemIds.beignets,
+				name: "Beignets and beans",
+				unitPriceFcfa: 1000,
+				quantity: 1,
+				lineTotalFcfa: 1000,
+			},
+		],
+	});
+
+	// Every demo order was paid online so the payment screens have data.
 	await prisma.payment.createMany({
 		skipDuplicates: true,
 		data: [
@@ -447,6 +692,137 @@ async function seedOrders() {
 				amountFcfa: 3500,
 				provider: "MOCK",
 				providerRef: "MOCK-0002",
+			},
+			{
+				id: "16000000-0000-4000-8000-000000000003",
+				orderId: orderIds.placed,
+				state: "SUCCEEDED",
+				amountFcfa: 1000,
+				provider: "MOCK",
+				providerRef: "MOCK-0003",
+			},
+		],
+	});
+}
+
+// Creates saved addresses, a review, favourites, notifications and a support
+// ticket so the customer app has realistic content.
+async function seedCustomerData() {
+	await prisma.address.createMany({
+		skipDuplicates: true,
+		data: [
+			{
+				id: addressIds.aliceHome,
+				userId: customerIds.alice,
+				label: "Home",
+				recipientName: "Alice Mbarga",
+				phone: "+237677000001",
+				street: "Molyko, near the university gate",
+				city: "Buea",
+				landmarkNote: "Opposite the blue pharmacy.",
+				isDefault: true,
+			},
+			{
+				id: addressIds.aliceWork,
+				userId: customerIds.alice,
+				label: "Work",
+				recipientName: "Alice Mbarga",
+				phone: "+237677000001",
+				street: "Mile 17, finance building",
+				city: "Buea",
+				landmarkNote: "Behind the orange bank.",
+			},
+			{
+				id: addressIds.bobHome,
+				userId: customerIds.bob,
+				label: "Home",
+				recipientName: "Bob Nkeng",
+				phone: "+237677000002",
+				street: "Bomaka, main road",
+				city: "Buea",
+				landmarkNote: "Next to the yellow container shop.",
+				isDefault: true,
+			},
+		],
+	});
+
+	await prisma.review.createMany({
+		skipDuplicates: true,
+		data: [
+			{
+				id: "1f000000-0000-4000-8000-000000000001",
+				orderId: orderIds.completed,
+				customerId: customerIds.alice,
+				restaurantId: restaurantIds.mamaNgo,
+				rating: 5,
+				comment: "The ndole was rich and the delivery was fast.",
+			},
+		],
+	});
+
+	await prisma.favourite.createMany({
+		skipDuplicates: true,
+		data: [
+			{
+				id: favouriteIds.aliceRestaurant,
+				customerId: customerIds.alice,
+				restaurantId: restaurantIds.mamaNgo,
+			},
+			{
+				id: favouriteIds.aliceItem,
+				customerId: customerIds.alice,
+				menuItemId: menuItemIds.pouletDg,
+			},
+			{
+				id: favouriteIds.bobRestaurant,
+				customerId: customerIds.bob,
+				restaurantId: restaurantIds.chezTino,
+			},
+		],
+	});
+
+	await prisma.notification.createMany({
+		skipDuplicates: true,
+		data: [
+			{
+				id: notificationIds.aliceOrder,
+				userId: customerIds.alice,
+				type: "ORDER",
+				title: "Order completed",
+				body: "Your order RST-DEMO-0001 was completed. Enjoy your meal!",
+				orderId: orderIds.completed,
+				readAt: new Date(),
+			},
+			{
+				id: notificationIds.alicePayment,
+				userId: customerIds.alice,
+				type: "PAYMENT",
+				title: "Payment confirmed",
+				body: "Your payment for RST-DEMO-0003 was confirmed.",
+				orderId: orderIds.placed,
+			},
+			{
+				id: notificationIds.bobOrder,
+				userId: customerIds.bob,
+				type: "ORDER_STATUS",
+				title: "On the way",
+				body: "Your order RST-DEMO-0002 is out for delivery.",
+				orderId: orderIds.inDelivery,
+			},
+		],
+	});
+
+	await prisma.supportTicket.createMany({
+		skipDuplicates: true,
+		data: [
+			{
+				id: supportTicketId,
+				customerId: customerIds.alice,
+				orderId: orderIds.completed,
+				category: "ORDER",
+				subject: "Missing drink in my order",
+				message: "The order arrived without the drink I paid for. Please check.",
+				status: "RESOLVED",
 			},
 		],
 	});
@@ -503,6 +879,8 @@ async function seedSettings() {
 			{ key: "default_commission_percent", value: "10" },
 			{ key: "min_order_fcfa", value: "1000" },
 			{ key: "support_phone", value: "+237677000000" },
+			{ key: "support_email", value: "support@resto.cm" },
+			{ key: "support_hours", value: "Every day, 08:00 - 21:00" },
 			{ key: "platform_name", value: "Resto" },
 		],
 	});
@@ -517,6 +895,7 @@ async function main() {
 	await seedApplications();
 	await seedCatalog();
 	await seedOrders();
+	await seedCustomerData();
 	await seedWallets();
 	await seedSettings();
 

@@ -6,6 +6,8 @@ import swaggerUi from "swagger-ui-express";
 import { openapi } from "./docs/openapi.ts";
 import adminRoutes from "./routes/admin.routes.ts";
 import authRoutes from "./routes/auth.routes.ts";
+import customerRoutes from "./routes/customer.routes.ts";
+import webhookRoutes from "./routes/webhook.routes.ts";
 
 const app: Application = express();
 
@@ -42,6 +44,12 @@ app.use("/api/auth", authRoutes);
 
 // Admin dashboard endpoints. authenticate runs inside the router.
 app.use("/api/admin", adminRoutes);
+
+// Customer catalogue, cart, ordering, support and profile endpoints.
+app.use("/api", customerRoutes);
+
+// Payment provider callbacks. These are public but verify a shared secret.
+app.use("/api/webhooks", webhookRoutes);
 
 // Custom response for routes that do not exist.
 app.use((req, res) => {
